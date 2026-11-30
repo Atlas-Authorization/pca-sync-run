@@ -1,14 +1,14 @@
 name: pca-sync
-# Assembles the public PCA repos from a private snapshot and runs every publish gate (hygiene, leak scrub, link check,
+# Assembles the public PCA repos from an encrypted snapshot (a draft-release asset only this job's secret key opens) and runs every publish gate (hygiene, leak scrub, link check,
 # commit gate). Nothing private is printed: all worker output and every result are encrypted to the maintainer's key
 # before upload, and this log only says whether the worker finished. Dispatch only (needs write access); no PR triggers.
 on:
   workflow_dispatch:
     inputs:
-      ref: { description: snapshot branch, required: true }
+      asset: { description: encrypted snapshot asset on the draft release 'snapshots', required: true }
       branch: { description: target ci branch, required: true }
       repos: { description: comma-separated repos, required: true }
-permissions: { contents: read }
+permissions: { contents: write }   # write only so GITHUB_TOKEN can read the DRAFT release's asset
 concurrency: { group: pca-sync, cancel-in-progress: false }
 jobs:
   sync:
@@ -25,11 +25,16 @@ jobs:
           age --version >/dev/null
       - name: fetch the snapshot
         env:
-          TOKEN: ${{ secrets.SNAPSHOT_TOKEN }}
-          REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.SNAPSHOT_AGE_KEY }}
+          ASSET: ${{ inputs.asset }}
         run: |
-          git clone -q --depth 1 --branch "$REF" "https://x-access-token:$TOKEN@github.com/Atlas-Authorization/pca-sync.git" mono >/dev/null 2>&1 || { echo "snapshot fetch failed"; exit 1; }
-          git -C mono remote remove origin
+          gh release download snapshots -R "$GITHUB_REPOSITORY" -p "$ASSET" -D "$RUNNER_TEMP/snap" >/dev/null 2>&1 || { echo "snapshot download failed"; exit 1; }
+          umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/k"
+          age -d -i "$RUNNER_TEMP/k" "$RUNNER_TEMP/snap/$ASSET" > "$RUNNER_TEMP/snap.bundle" 2>/dev/null || { echo "snapshot decrypt failed"; exit 1; }
+          rm -f "$RUNNER_TEMP/k"; rm -rf "$RUNNER_TEMP/snap"
+          git clone -q "$RUNNER_TEMP/snap.bundle" mono >/dev/null 2>&1 || { echo "snapshot clone failed"; exit 1; }
+          rm -f "$RUNNER_TEMP/snap.bundle"; git -C mono remote remove origin
       - name: worker
         env:
           BRANCH: ${{ inputs.branch }}
