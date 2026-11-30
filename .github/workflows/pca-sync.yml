@@ -1,0 +1,47 @@
+name: pca-sync
+# Assembles the public PCA repos from a private snapshot and runs every publish gate (hygiene, leak scrub, link check,
+# commit gate). Nothing private is printed: all worker output and every result are encrypted to the maintainer's key
+# before upload, and this log only says whether the worker finished. Dispatch only (needs write access); no PR triggers.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: snapshot branch, required: true }
+      branch: { description: target ci branch, required: true }
+      repos: { description: comma-separated repos, required: true }
+permissions: { contents: read }
+concurrency: { group: pca-sync, cancel-in-progress: false }
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: tools
+        run: |
+          npm i -g pnpm@9.15.0 >/dev/null 2>&1
+          for a in 1 2 3 4 5; do sudo apt-get update -qq -o Acquire::Retries=5 --error-on=any >/dev/null 2>&1 && break; sleep $((a * 20)); done
+          sudo apt-get install -y -qq age >/dev/null 2>&1
+          age --version >/dev/null
+      - name: fetch the snapshot
+        env:
+          TOKEN: ${{ secrets.SNAPSHOT_TOKEN }}
+          REF: ${{ inputs.ref }}
+        run: |
+          git clone -q --depth 1 --branch "$REF" "https://x-access-token:$TOKEN@github.com/Atlas-Authorization/pca-sync.git" mono >/dev/null 2>&1 || { echo "snapshot fetch failed"; exit 1; }
+          git -C mono remote remove origin
+      - name: worker
+        env:
+          BRANCH: ${{ inputs.branch }}
+          REPOS: ${{ inputs.repos }}
+          PCA_PUBLISH_NAME: Atlas Authorization
+          PCA_PUBLISH_EMAIL: 145304696+alphajew420@users.noreply.github.com
+        run: |
+          git config --global user.name pca-remote-sync; git config --global user.email pca-remote-sync@localhost
+          mkdir -p "$RUNNER_TEMP/out"
+          rc=0; (cd mono && bash scripts/pca-ci-rc-remote-worker.sh --branch "$BRANCH" --ref "$(git rev-parse HEAD)" --repos "$REPOS" --out "$RUNNER_TEMP/out") >"$RUNNER_TEMP/out/worker.stdout" 2>&1 || rc=$?
+          echo "worker rc=$rc"
+          tar -C "$RUNNER_TEMP" -cf - out | age -r age1q6aaedq4j4fg27m0z9y27vh8qxewluzgkwqsu00t32hlmptaa96qrjwfa9 > "$RUNNER_TEMP/out.tar.age"
+          rm -rf "$RUNNER_TEMP/out" mono
+      - uses: actions/upload-artifact@v4
+        with: { name: out, path: '${{ runner.temp }}/out.tar.age', retention-days: 1, if-no-files-found: error }
