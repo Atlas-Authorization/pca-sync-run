@@ -33,7 +33,7 @@ jobs:
           umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/k"
           age -d -i "$RUNNER_TEMP/k" "$RUNNER_TEMP/snap/$ASSET" > "$RUNNER_TEMP/snap.bundle" 2>/dev/null || { echo "snapshot decrypt failed"; exit 1; }
           rm -f "$RUNNER_TEMP/k"; rm -rf "$RUNNER_TEMP/snap"
-          git clone -q "$RUNNER_TEMP/snap.bundle" mono >/dev/null 2>&1 || { echo "snapshot clone failed"; exit 1; }
+          git clone -q -b pca-snap "$RUNNER_TEMP/snap.bundle" mono >/dev/null 2>&1 || { echo "snapshot clone failed"; exit 1; }
           rm -f "$RUNNER_TEMP/snap.bundle"; git -C mono remote remove origin
       - name: worker
         env:
